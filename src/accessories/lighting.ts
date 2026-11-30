@@ -72,16 +72,21 @@ export function setupLightingAccessory(
     }
   }
 
-  if (platform.boundDevices.has(index)) return;
-  platform.boundDevices.add(index);
   const topic = `${platform.config.commandPrefix || 'bewave/command'}/devices/${index}/rx`;
-  service.getCharacteristic(Characteristic.On).onSet(async value => {
-    await platform.sendCommand(topic, { on_off: value ? 1 : 0 });
-  });
-  service.getCharacteristic(Characteristic.Brightness).onSet(async value => {
-    await platform.sendCommand(topic, { color_brightening_value: Math.round(Number(value)) });
-  });
-  if (colorEnabled) {
+  // The initial MQTT frame may not yet include the colour role.
+  // Bind basic controls once, but allow colour handlers to arrive later.
+  if (!platform.boundDevices.has(index)) {
+    platform.boundDevices.add(index);
+    service.getCharacteristic(Characteristic.On).onSet(async value => {
+      await platform.sendCommand(topic, { on_off: value ? 1 : 0 });
+    });
+    service.getCharacteristic(Characteristic.Brightness).onSet(async value => {
+      await platform.sendCommand(topic, { color_brightening_value: Math.round(Number(value)) });
+    });
+  }
+
+  if (colorEnabled && !platform.boundColorDevices.has(index)) {
+    platform.boundColorDevices.add(index);
     service.getCharacteristic(Characteristic.Hue).onSet(async value => {
       const hue = Number(value);
       const saturation = Number(accessory!.context.saturation ?? 100);
