@@ -8,7 +8,8 @@ import { publishCommand } from './publish-command';
  * as an authoritative current status across reconnects.
  */
 export class TroubleMonitor {
-  private hubCount = 0;
+  // Undefined means no trusted live count has arrived in this MQTT session.
+  private hubCount: number | undefined;
   private readonly deviceCounts = new Map<string, number>();
   private readonly lastQuery = new Map<string, number>();
   private readonly queryIntervalMs = 60_000;
@@ -17,6 +18,8 @@ export class TroubleMonitor {
 
   public reset(): void {
     this.lastQuery.clear();
+    this.hubCount = undefined;
+    this.deviceCounts.clear();
     // Keep HomeKit devices flagged as unavailable while the hub is offline.
     this.setAllFaults(true);
   }
@@ -43,7 +46,8 @@ export class TroubleMonitor {
     this.deviceCounts.set(index, count);
     if (previous !== count && count > 0) this.queryFaults(index);
     const accessory = this.platform.deviceAccessories.get(index);
-    if (accessory) this.setFault(accessory, count > 0 || !this.platform.hubMonitor.online);
+    if (accessory) this.setFault(accessory, !this.platform.hubMonitor.online ||
+      this.hubCount === undefined || this.hubCount > 0 || count > 0);
   }
 
   public processFaultText(topic: string, data: Record<string, unknown>): void {
@@ -61,8 +65,8 @@ export class TroubleMonitor {
     for (const [index, accessory] of this.platform.deviceAccessories) {
       this.setFault(
         accessory,
-        !this.platform.hubMonitor.online || this.hubCount > 0 ||
-          (this.deviceCounts.get(index) ?? 0) > 0,
+        !this.platform.hubMonitor.online || this.hubCount === undefined ||
+          this.hubCount > 0 || (this.deviceCounts.get(index) ?? 0) > 0,
       );
     }
   }
