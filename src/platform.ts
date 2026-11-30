@@ -67,6 +67,8 @@ export class BeWaveMqttPlatform implements DynamicPlatformPlugin {
   public readonly discoveredDevices = new Set<string>();
   public readonly deviceAccessories = new Map<string, PlatformAccessory>();
   public readonly boundDevices = new Set<string>();
+  // Colour handlers may be bound after the first (possibly partial) state frame.
+  public readonly boundColorDevices = new Set<string>();
   public readonly sceneAccessories = new Map<string, PlatformAccessory>();
   public readonly boundScenes = new Set<string>();
   public readonly alarm = new BeWaveAlarm(this);
@@ -625,7 +627,7 @@ private handleDeviceMessage(
   } else {
     // Use published capabilities instead of inventing a device model mapping.
     const role = String(data.mode_of_work ?? '');
-    if ('shutter_value' in data && role !== 'BLIND') {
+    if ('shutter_value' in data) {
       setupShutterAccessory(this, index, name, data, type);
     } else if (role.startsWith('COLOR_') && ('on_off' in data || 'color_control' in data)) {
       setupLightingAccessory(this, index, name, data, type);
