@@ -11,22 +11,31 @@ const { publishCommand } = require('../dist/publish-command');
 class Client extends EventEmitter {
   connected = true;
   sent = [];
+  subscriptionCount = 0;
+  stream = { destroy: () => { this.connected = false; this.emit('close'); } };
   publish(topic, payload, options, callback) {
     this.sent.push({ topic, payload: JSON.parse(payload), options });
     this.callback = callback;
     if (this.complete) callback();
   }
   subscribe(topics, options, callback) {
-    const acknowledge = () => callback(null, topics.map(topic => ({ topic, qos: 0 })));
+    const messageId = ++this.subscriptionCount;
+    const subscriptions = topics.map(topic => ({ topic, qos: 0 }));
+    const acknowledge = () => {
+      const granted = topics.map(() => this.subscriptionCode);
+      callback(this.subscriptionCode >= 0x80 ? new Error('Rejected') : null, subscriptions,
+        { cmd: 'suback', messageId, granted });
+    };
     if (this.deferSubscriptions) this.subscriptions.push(acknowledge);
     else acknowledge();
   }
   end() { this.connected = false; }
 }
 
-function platformFixture({ deferSubscriptions = false } = {}) {
+function platformFixture({ deferSubscriptions = false, subscriptionCode = 0 } = {}) {
   const client = new Client();
   client.complete = true;
+  client.subscriptionCode = subscriptionCode;
   client.deferSubscriptions = deferSubscriptions;
   client.subscriptions = [];
   const filename = path.resolve(__dirname, '../dist/platform.js');
@@ -175,6 +184,50 @@ test('an old subscription callback cannot start probes in a newer MQTT session',
   assert.equal(f.client.sent.length, 1);
   f.receive('system', hub);
   assert.equal(f.platform.hubMonitor.online, true);
+});
+
+test('explicit denial stops retries until a new connection', t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
+  const f = platformFixture({ subscriptionCode: 0x87 });
+  t.after(() => f.api.emit('shutdown'));
+  t.mock.timers.tick(12_000);
+  assert.equal(f.client.subscriptionCount, 1);
+  assert.equal(f.client.sent.length, 0);
+
+  f.client.connected = false;
+  f.client.emit('close');
+  f.client.subscriptionCode = 0;
+  f.client.connected = true;
+  f.client.emit('connect');
+  assert.equal(f.client.subscriptionCount, 2);
+  assert.equal(f.client.sent.length, 1);
+});
+
+test('SUBACK timeout closes the transport and a new connection can subscribe', t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
+  const f = platformFixture({ deferSubscriptions: true });
+  t.after(() => f.api.emit('shutdown'));
+  t.mock.timers.tick(3999);
+  assert.equal(f.client.connected, true);
+  t.mock.timers.tick(1);
+  assert.equal(f.client.connected, false);
+  assert.equal(f.client.subscriptionCount, 1);
+
+  f.client.deferSubscriptions = false;
+  f.client.connected = true;
+  f.client.emit('connect');
+  f.client.subscriptions[0]();
+  assert.equal(f.client.subscriptionCount, 2);
+  assert.equal(f.client.sent.length, 1);
+});
+
+test('generic refusal is retried at most twice on the same connection', t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
+  const f = platformFixture({ subscriptionCode: 0x80 });
+  t.after(() => f.api.emit('shutdown'));
+  for (let i = 0; i < 5; i++) t.mock.timers.tick(3000);
+  assert.equal(f.client.subscriptionCount, 3);
+  assert.equal(f.client.sent.length, 0);
 });
 
 test('platform translates failed writes into a HomeKit communication error', async t => {

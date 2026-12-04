@@ -1,5 +1,30 @@
 # Changelog
 
+## [1.0.15] - 2026-12-04
+
+This release improves MQTT subscription handling and makes broker rejections easier to diagnose.
+
+### Fixed
+
+- Report rejected MQTT topic filters with their actual SUBACK reason codes.
+- Keep simultaneous subscription requests separate, including requests for identical filters.
+- Time out unconfirmed subscriptions, clean up listeners, and ignore late callbacks.
+- Stop retries after an explicit authorization denial, bound retries for generic broker refusals, and recover after temporary connection loss.
+
+### Improved
+
+- Use the same MQTT subscription diagnostics in the Homebridge runtime and device discovery.
+
+### Security
+
+- Update the locked transitive `ws` dependency from 8.22.0 to 8.23.1.
+
+### Compatibility
+
+- Local MQTT 3.1.1 and MQTT 5 compatibility tests passed with Moquette 0.18.2 and Mosquitto 2.0.22.
+- The built-in Amparo broker's access rules are unchanged. Homebridge still requires broker credentials with the appropriate topic permissions.
+- Testing on the physical Homebridge host is pending.
+
 ## [1.0.12] - Unreleased
 
 ### Fixed

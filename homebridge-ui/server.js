@@ -3,6 +3,7 @@
 const { HomebridgePluginUiServer } =
   require('@homebridge/plugin-ui-utils');
 const mqtt = require('mqtt');
+const { subscribeWithSuback } = require('./mqtt-subscriptions.cjs');
 
 class BeWaveUiServer extends HomebridgePluginUiServer {
   constructor() {
@@ -58,30 +59,36 @@ class BeWaveUiServer extends HomebridgePluginUiServer {
           'bewave/command';
         const statusTopic = `${statusPrefix}/system/tx`;
         let brokerOnline = false;
+        let subscribed = false;
         let finished = false;
         let timer;
 
-        const finish = (hybridOnline, name) => {
+        const finish = (hybridOnline, name, subscriptionError) => {
           if (finished) return;
           finished = true;
           clearTimeout(timer);
           client.end(true);
-          resolve({ brokerOnline, hybridOnline, name });
+          resolve({ brokerOnline, hybridOnline, name, subscriptionError });
         };
 
         timer = setTimeout(() => {
-          finish(brokerOnline ? false : null);
+          if (brokerOnline && !subscribed) {
+            finish(null, undefined, 'MQTT-abonnement niet bevestigd vóór de statustime-out');
+          } else {
+            finish(brokerOnline ? false : null);
+          }
         }, 6000);
 
         client.on('connect', () => {
           brokerOnline = true;
-          client.subscribe(statusTopic, (error, granted) => {
-            if (error || !granted?.length ||
-                granted[0].qos === 128) {
-              finish(null);
+          subscribeWithSuback(client, [statusTopic], (error) => {
+            if (finished) return;
+            if (error) {
+              finish(null, undefined, error.message);
               return;
             }
 
+            subscribed = true;
             client.publish(
               `${commandPrefix}/system/rx`,
               JSON.stringify({ action: 'SYNC' }),
@@ -94,7 +101,7 @@ class BeWaveUiServer extends HomebridgePluginUiServer {
         });
 
         client.on('message', (topic, payload, packet) => {
-          if (topic !== statusTopic || packet.retain) return;
+          if (!subscribed || topic !== statusTopic || packet.retain) return;
           try {
             const data = JSON.parse(payload.toString());
             if (data.type === 'hub' &&
@@ -183,6 +190,7 @@ class BeWaveUiServer extends HomebridgePluginUiServer {
 
       let finished = false;
       let connected = false;
+      let subscribed = false;
       let timer;
 
       const finish = (error) => {
@@ -206,17 +214,14 @@ class BeWaveUiServer extends HomebridgePluginUiServer {
       client.on('connect', () => {
         connected = true;
 
-        client.subscribe([
+        subscribeWithSuback(client, [
           `${prefix}/devices/+/tx`,
           `${prefix}/alarms/+/tx`,
-        ], (error, granted) => {
+        ], (error) => {
+          if (finished) return;
           if (error) return finish(error);
 
-          if (!granted || granted.length !== 2 ||
-              granted.some(item => item.qos === 128)) {
-            return finish(new Error('MQTT abonnement mislukt'));
-          }
-
+          subscribed = true;
           if (sendSync) {
             const commandPrefix =
               config.commandPrefix || 'bewave/command';
@@ -275,6 +280,8 @@ class BeWaveUiServer extends HomebridgePluginUiServer {
       timer = setTimeout(() => {
         if (!connected) {
           finish(new Error('MQTT verbinding verlopen'));
+        } else if (!subscribed) {
+          finish(new Error('MQTT-abonnement niet bevestigd vóór de detectietime-out'));
         } else {
           finish();
         }

@@ -7,6 +7,11 @@ import {
 } from 'homebridge';
 
 import mqtt, { MqttClient } from 'mqtt';
+
+const { shouldRetrySubscription, subscribeWithSuback } = require('./homebridge-ui/mqtt-subscriptions.cjs') as {
+  shouldRetrySubscription(error: Error, attempt: number): boolean;
+  subscribeWithSuback(client: MqttClient, filters: string[], callback: (error: (Error & { subackTimedOut?: boolean }) | null) => void): void;
+};
 import { HubMonitor } from './hub-monitor';
 import { publishCommand } from './publish-command';
 import { TroubleMonitor } from './trouble-monitor';
@@ -398,24 +403,28 @@ if (type === 'VIRTUAL_IP_DEVICE') {
       const client = this.mqttClient;
       if (session !== this.mqttSession || !client?.connected) return;
 
-      client.subscribe(topics, { qos: 0 }, (err, granted) => {
+      subscribeWithSuback(client, topics, (error) => {
         if (session !== this.mqttSession || !client.connected) return;
 
-        const accepted = new Set(
-          (granted ?? []).filter(item => item.qos !== 128).map(item => item.topic),
-        );
-        const missing = topics.filter(topic => !accepted.has(topic));
-        if (err || missing.length > 0) {
-          this.log.warn(
-            `MQTT subscriptions poging ${attempt} mislukt: ${err?.message ?? 'onvolledig'}; ` +
-            `ontbrekend/geweigerd: ${missing.join(', ') || 'geen'}; ` +
-            `bevestigd: ${JSON.stringify(granted ?? [])}`,
-          );
+        if (error) {
           this.clearSubscriptionRetry();
-          this.subscriptionRetry = setTimeout(() => {
-            this.subscriptionRetry = undefined;
-            subscribeForSession(session, attempt + 1);
-          }, 3000);
+          if (error.subackTimedOut) {
+            this.log.warn(`MQTT subscriptions poging ${attempt} mislukt: ${error.message} — verbinding wordt opnieuw opgebouwd`);
+            // MQTT.js clears unanswered subscriptions when the transport closes.
+            client.stream.destroy();
+            return;
+          }
+          const retry = shouldRetrySubscription(error, attempt);
+          this.log.warn(
+            `MQTT subscriptions poging ${attempt} mislukt: ${error.message}` +
+            (retry ? '' : ' — geen nieuwe poging binnen deze verbinding'),
+          );
+          if (retry) {
+            this.subscriptionRetry = setTimeout(() => {
+              this.subscriptionRetry = undefined;
+              subscribeForSession(session, attempt + 1);
+            }, 3000);
+          }
           return;
         }
 
